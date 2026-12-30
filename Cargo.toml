@@ -1,0 +1,27 @@
+[package]
+name = "steam-controller-recorder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT"
+repository = "https://github.com/GigLaboCom/steam-controller-recorder"
+description = "Records what a Steam Controller sends, without writing to it"
+
+[dependencies]
+crossterm = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# macos-shared-device: without it the controller is taken away from Steam on a Mac.
+[dependencies.hidapi]
+version = "2.6.7"
+default-features = false
+features = ["linux-native-basic-udev", "macos-shared-device", "windows-native"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_UI_Input_XboxController"] }
+
+[profile.release]
+strip = true
+lto = true

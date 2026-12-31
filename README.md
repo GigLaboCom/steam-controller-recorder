@@ -85,6 +85,7 @@ too:
 | "Steam is still starting or updating" | Wait until Steam's own window opens. |
 | Linux: "The system does not let the controller be read" | Install the package `steam-devices` (Ubuntu, Debian: `sudo apt install steam-devices`), then take the controller or its receiver out and put it back. |
 | Linux: no window opens, or it stays black | The window needs a graphics card with a Vulkan driver: on Ubuntu and Debian it is in `mesa-vulkan-drivers`, for Nvidia in its own driver. |
+| macOS: it is plugged in, but "Not connected now" stays | A MacBook asks before it lets a new USB device work: press **Allow**. If it does not ask, look at System Settings, Privacy & Security, "Allow accessories to connect", then take the controller or its receiver out and put it back. |
 | macOS: "The system does not let the controller be read" | System Settings, Privacy & Security, Input Monitoring: allow Terminal. Close Terminal and start again. |
 | The mouse moves by itself | Without Steam the controller works as a mouse and a keyboard. The program ignores its clicks. It ends when you put the controller down. |
 

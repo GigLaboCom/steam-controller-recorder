@@ -232,7 +232,11 @@ impl Recorder {
         } else {
             (
                 "Connect the controller and turn it on",
-                "By cable or with its receiver. The round button in the middle turns it on.",
+                if cfg!(target_os = "macos") {
+                    "By cable or with its receiver. If the Mac asks to allow the accessory, press Allow. The round button in the middle turns it on."
+                } else {
+                    "By cable or with its receiver. The round button in the middle turns it on."
+                },
             )
         };
         let ready = found && steam_is_right;

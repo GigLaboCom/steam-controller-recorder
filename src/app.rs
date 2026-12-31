@@ -46,13 +46,20 @@ pub fn run(demo: bool) {
         let options = WindowOptions {
             // As large as it can be: without Steam the controller clicks, and the clicks should land here.
             window_bounds: Some(WindowBounds::Maximized(bounds)),
-            window_min_size: Some(size(px(900.0), px(640.0))),
+            window_min_size: Some(size(px(800.0), px(560.0))),
             titlebar: Some(TitlebarOptions { title: Some("Steam Controller Recorder".into()), ..Default::default() }),
             app_id: Some("steam-controller-recorder".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Recorder::new(demo, window, cx)))
-            .detach_and_log_err(cx);
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Recorder::new(demo, window, cx)));
+        cx.spawn(async move |_| {
+            if let Err(error) = opened.await {
+                // Without a window there is only the terminal to say it in.
+                eprintln!("The window did not open: {error:#}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }
@@ -166,9 +173,11 @@ impl Recorder {
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_3()
-                .w(px(520.0))
-                .p_6()
+                .gap_2()
+                .flex_1()
+                .min_w_0()
+                .max_w(px(520.0))
+                .p_5()
                 .rounded_xl()
                 .bg(rgb(CARD))
                 .border_2()
@@ -176,7 +185,7 @@ impl Recorder {
                 .cursor_pointer()
                 .hover(|style| style.border_color(rgb(ASKED)))
                 .on_click(cx.listener(move |this, _, _, _| this.choose(model)))
-                .child(div().w_full().h(px(330.0)).child(drawing::controller(model, None, 0.0)))
+                .child(div().w_full().flex_1().min_h_0().child(drawing::controller(model, None, 0.0)))
                 .child(big(format!("{number}. {title}"), 30.0))
                 .child(quiet(about, 18.0))
                 .child(if connected {
@@ -186,14 +195,19 @@ impl Recorder {
                 })
         };
         column()
+            .h_full()
+            .gap_4()
             .child(big("Which controller do you have?", 44.0))
             .child(quiet("Click it, or press 1 or 2 on the keyboard.", 22.0))
             .child(
                 div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .max_h(px(530.0))
                     .flex()
-                    .flex_wrap()
                     .justify_center()
-                    .gap_8()
+                    .gap_6()
                     .child(card(1, Model::Y2015, "The first one, 2015", "One stick, two round pads", cx))
                     .child(card(2, Model::Y2026, "The new one, 2026", "Two sticks, two square pads", cx)),
             )
@@ -444,7 +458,8 @@ impl Render for Recorder {
                         .child("This is a demo: there is no controller, it presses by itself"),
                 )
             })
-            .child(div().flex_1().min_h_0().child(screen))
+            // On a small screen the longer texts can be scrolled.
+            .child(div().id("screen").flex_1().min_h_0().overflow_y_scroll().child(screen))
     }
 }
 
@@ -462,11 +477,11 @@ const CLOSE_STEAM: &str = if cfg!(target_os = "macos") {
 };
 
 fn column() -> Div {
-    div().size_full().flex().flex_col().items_center().justify_center().gap_6().p_6()
+    div().w_full().min_h_full().flex().flex_col().items_center().justify_center().gap_6().p_6()
 }
 
 fn panel() -> Div {
-    div().flex().flex_col().w(px(860.0)).p_6().rounded_xl().bg(rgb(CARD))
+    div().flex().flex_col().w_full().max_w(px(860.0)).p_6().rounded_xl().bg(rgb(CARD))
 }
 
 fn big(text: impl Into<SharedString>, height: f32) -> Div {

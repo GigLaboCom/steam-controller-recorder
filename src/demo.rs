@@ -22,6 +22,21 @@ pub const LOST_EVERY: u32 = 100;
 /// The hand gets to the control in this time.
 const REACH: f32 = 900.0;
 
+/// How long the hand takes for the step, in milliseconds. After a pause it does it again, like a person whose press
+/// did not count: on a busy computer a short press can fall between two reports.
+fn length(step: &Step) -> f32 {
+    let action = if let Some(times) = step.press {
+        420.0 * times as f32
+    } else if let Some(secs) = step.hold {
+        secs * 1000.0 + 300.0
+    } else if step.round.is_empty() {
+        return f32::INFINITY;
+    } else {
+        1700.0
+    };
+    REACH + action + 1000.0
+}
+
 /// The buttons and the axes, so many milliseconds after the step began.
 pub fn state(step: &Step, ms: f32) -> (u32, Axes) {
     let (bit, mut axes) = (step.bit.unwrap_or(0), Axes::default());
@@ -122,7 +137,11 @@ pub fn play(
             if now != index {
                 (index, began) = (now, at);
             }
-            let (buttons, axes) = state(&steps[index], began.elapsed().as_secs_f32() * 1000.0 / pace);
+            let mut ms = began.elapsed().as_secs_f32() * 1000.0 / pace;
+            if ms > length(&steps[index]) {
+                (began, ms) = (at, 0.0);
+            }
+            let (buttons, axes) = state(&steps[index], ms);
             if buttons != held {
                 held = buttons;
                 twin.push((at + BEHIND, i32::from(buttons != 0)));

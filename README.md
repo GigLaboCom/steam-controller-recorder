@@ -1,8 +1,8 @@
 # steam-controller-recorder
 
-Do you have a Steam Controller, the new one (2026) or the first one (2015)? Please run this small program. It asks you
-to press one control after another and writes down what the controller sends. People who do not own one can then
-build support for it.
+Do you have a Steam Controller, the new one (2026) or the first one (2015)? Please run this small program. It shows
+one control after another, waits until you press it, and writes down what the controller sends. People who do not own
+one can then build support for it.
 
 It takes about five minutes. It only reads the controller and sends nothing anywhere. Unofficial, not made or endorsed
 by Valve.
@@ -36,21 +36,24 @@ mkdir -p ~/steam-controller-recorder && cd ~/steam-controller-recorder && u=http
 On macOS and Linux the line makes a folder `steam-controller-recorder` in your home folder, downloads the program into
 it and starts it. To start it again, paste the same line.
 
-## 2. Do what it says
+## 2. Do what it shows
 
-It tells you when to close Steam and when to start it. Press **S** on the keyboard to begin.
+Choose your controller: click it, or press **1** or **2** on the keyboard.
 
-![The first screen: close Steam, connect the controller, press S](docs/1-start.png)
+![The first screen: two controllers to choose from](docs/1-choose.png)
 
-Then each line says what to press. The next one comes by itself, and it does not matter if you miss one.
+It tells you when to close Steam and when to start it. Then press what is lit in orange. There is no hurry, every step
+waits for you. If something does not work, press **It does not work, go on**.
 
-![The recording: one line for each control, with the seconds left](docs/2-recording.png)
+![The recording: the controller is drawn, and what to press is lit in orange](docs/2-recording.png)
+
+There are two parts, without Steam and with it.
 
 ## 3. Send the two files
 
-At the end it says where the files are and opens their folder:
+At the end it says where the files are, and has a button for their folder and one for the page to send them:
 
-![The end: the names of the two files and where to send them](docs/3-done.png)
+![The end: the names of the two files and what to do with them](docs/3-done.png)
 
 | System | Where the files are |
 |---|---|
@@ -60,18 +63,30 @@ At the end it says where the files are and opens their folder:
 Their names begin with `steam-controller-`. Open a [new issue](../../issues/new), sign in, drag both files into the text
 field and press **Create**. No GitHub account? Send them to whoever gave you the link.
 
-The pictures show the demo, which has a made-up controller. On macOS and Linux you can see it yourself: add ` --demo` to the
-end of the line.
+The pictures show the demo, which has a made-up controller. On macOS and Linux you can see it yourself: add ` --demo`
+to the end of the line.
+
+## Even better: start it from Steam
+
+Steam makes a gamepad of its own for games, but it sends presses only to a program that Steam started. To record that
+too:
+
+1. In Steam choose **Games**, **Add a Non-Steam Game to My Library**, **Browse**, and choose this program: on Windows
+   where you downloaded it, on macOS and Linux the file `recorder` in the folder `steam-controller-recorder`.
+2. Find it in the library, check that its controller layout is **Gamepad**, and press **Play**.
+3. Choose your controller. It begins with the second part at once. Keep its window in front.
 
 ## If something goes wrong
 
 | What you see | What to do |
 |---|---|
-| "No Steam Controller found" | Connect it by cable, or turn it on, and press S again. |
-| "The controller sent nothing" | Nothing is wrong. That is a useful answer too, please send the file. |
-| Linux: "the system does not let it be read" | Install the package `steam-devices` (Ubuntu, Debian: `sudo apt install steam-devices`), then disconnect the controller and connect it again. |
-| macOS: "the system does not let it be read" | System Settings, Privacy & Security, Input Monitoring: allow Terminal. Close Terminal and start again. |
-| The mouse moves by itself | Without Steam the controller works as a mouse and a keyboard. It ends when you put the controller down. |
+| "Connect the controller and turn it on" stays orange | Connect it by cable, or turn it on with the round button in the middle. |
+| "Nothing comes from the controller" | If it is on, nothing is wrong. Press **It sends nothing**: that is a useful answer too, please send the file. |
+| "Steam is still starting or updating" | Wait until Steam's own window opens. |
+| Linux: "The system does not let the controller be read" | Install the package `steam-devices` (Ubuntu, Debian: `sudo apt install steam-devices`), then take the controller or its receiver out and put it back. |
+| Linux: no window opens | The terminal says why. The window needs a Vulkan driver: on Ubuntu and Debian it is in `mesa-vulkan-drivers`, for Nvidia in its own driver. |
+| macOS: "The system does not let the controller be read" | System Settings, Privacy & Security, Input Monitoring: allow Terminal. Close Terminal and start again. |
+| The mouse moves by itself | Without Steam the controller works as a mouse and a keyboard. The program ignores its clicks. It ends when you put the controller down. |
 
 ## What it does and does not do
 
@@ -91,8 +106,11 @@ On Linux, while it records, games see the controller only through Steam.
 
 # For developers
 
-`cargo build --release` builds it. `--list` shows what controller is found, `--demo` plays a made-up one, `check FILE`
-says what a recording tells.
+`cargo build --release` builds it. `--list` shows what controller is found and whether Steam runs, `--demo` plays a
+made-up one, `check FILE` says what a recording tells.
+
+The window is made with [GPUI](https://github.com/zed-industries/gpui). On Linux it needs a few packages to build, they
+are in `LIBRARIES` in [`ci.yml`](.github/workflows/ci.yml).
 
 ## What a recording says
 
@@ -104,7 +122,7 @@ says what a recording tells.
 | Are any lost? | the controller's own counter |
 | How much does the connection add on top of its best delivery? | the controller's own clock against the computer's (2026 only) |
 | Are short presses lost? | the step "tap A as fast as you can": the number of presses and the shortest one |
-| How far behind is the gamepad that Steam makes for games? | the same press in the controller's report and in Steam's gamepad (Linux: `/dev/input`; Windows: XInput, asked every millisecond) |
+| How far behind is the gamepad that Steam makes for games? | the same press in the controller's report and in Steam's gamepad (Linux: `/dev/input`; Windows: XInput, asked every millisecond), if Steam started the program |
 
 What it cannot say: the whole way from the finger to the screen. That takes a camera. The clock comparison shows how
 uneven the delivery is, not how long the shortest one takes.
@@ -113,7 +131,8 @@ On macOS there is no comparison with the system's gamepad yet.
 
 ## The file
 
-One JSON object on each line. The first line is about the system and the controller. Then, with `t` in microseconds:
+One JSON object on each line. The first line is about the system and the controller; `steam` there is
+`closed`, `starting` or `running` (`true` or `false` in version 0.1). Then, with `t` in microseconds:
 
 | Line | Meaning |
 |---|---|
@@ -121,8 +140,10 @@ One JSON object on each line. The first line is about the system and the control
 | `{"t":812,"d":0,"r":"4501..."}` | a report from part `d` of the controller, whole |
 | `{"t":900,"d":0,"other":"430102","length":14}` | a report of another kind: its first bytes and its length |
 | `{"t":950,"twin":{...}}` | Steam's gamepad changed |
+| `{"t":960,"inputs":[...]}` | Linux: Valve's devices in the system's own list while the controller is read |
+| `{"t":970,"skipped":"a"}` | the person went on without this control |
 | `{"t":990,"d":0,"gone":true}` | that part went away |
-| `{"t":999,"end":"done","reports":31000}` | the end: `done`, `silent` or `stopped` |
+| `{"t":999,"end":"done","reports":31000}` | the end: `done`, `silent`, `stopped` or `gone` |
 
 ## A new version
 

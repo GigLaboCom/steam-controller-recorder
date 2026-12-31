@@ -29,6 +29,15 @@ pub enum Event {
         at: Instant,
         value: Value,
     },
+    /// Valve's devices in the system's own list, while the controller is read.
+    Inputs {
+        at: Instant,
+        list: Vec<Value>,
+    },
+    /// The person goes on without this control.
+    Skip,
+    /// The person ends the recording.
+    Stop,
 }
 
 pub struct Found {

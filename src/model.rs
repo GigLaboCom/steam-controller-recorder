@@ -61,6 +61,51 @@ impl Model {
         })
     }
 
+    /// Bits that a hand sets just by holding the controller. They are never a wrong press.
+    pub fn touches(self) -> u32 {
+        match self {
+            Self::Y2015 => 0x0098_0000,
+            Self::Y2026 => 0x3330_0000,
+        }
+    }
+
+    /// Where the sticks, the fingers and the triggers are. What this report does not tell stays as it was.
+    pub fn axes(self, report: &[u8], axes: &mut Axes) {
+        if !self.is_state(report) {
+            return;
+        }
+        let pair = |at: usize| Some([part(report, at)?, part(report, at + 2)?]);
+        let set = |to: &mut [f32; 2], from: Option<[f32; 2]>| *to = from.unwrap_or(*to);
+        match self {
+            Self::Y2015 => {
+                axes.triggers = [f32::from(report[11]) / 255.0, f32::from(report[12]) / 255.0];
+                // The stick and the left pad share their place, and with both in use the reports take turns.
+                let (finger, both) = (report[10] & 0x08 != 0, report[10] & 0x80 != 0);
+                if finger {
+                    set(&mut axes.left_pad, pair(16));
+                } else {
+                    set(&mut axes.left_stick, pair(16));
+                }
+                if !finger && !both {
+                    axes.left_pad = [0.0; 2];
+                }
+                if finger && !both {
+                    axes.left_stick = [0.0; 2];
+                }
+                set(&mut axes.right_pad, pair(20));
+            }
+            Self::Y2026 => {
+                // The kind 0x47 has two more bytes before the pads.
+                let pads = if report[0] == 0x47 { 20 } else { 18 };
+                set(&mut axes.triggers, pair(6));
+                set(&mut axes.left_stick, pair(10));
+                set(&mut axes.right_stick, pair(14));
+                set(&mut axes.left_pad, pair(pads));
+                set(&mut axes.right_pad, pair(pads + 6));
+            }
+        }
+    }
+
     /// The number the controller gives to each report, and how many values it has before it starts again.
     pub fn counter(self, report: &[u8]) -> Option<(u32, u64)> {
         if !self.is_state(report) {
@@ -86,6 +131,53 @@ fn le32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// A signed number of two bytes, as a share of its largest value.
+fn part(bytes: &[u8], at: usize) -> Option<f32> {
+    Some(f32::from(i16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?)) / 32767.0)
+}
+
+/// Each from -1 to 1, up and right are plus. The triggers are from 0 to 1: left, right.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Axes {
+    pub left_stick: [f32; 2],
+    pub right_stick: [f32; 2],
+    pub left_pad: [f32; 2],
+    pub right_pad: [f32; 2],
+    pub triggers: [f32; 2],
+}
+
+impl Axes {
+    pub fn of(&self, round: Round) -> [f32; 2] {
+        match round {
+            Round::LeftStick => self.left_stick,
+            Round::RightStick => self.right_stick,
+            Round::LeftPad => self.left_pad,
+            Round::RightPad => self.right_pad,
+        }
+    }
+}
+
+/// What can be gone round: a stick by its edge, a pad with a finger.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Round {
+    LeftStick,
+    RightStick,
+    LeftPad,
+    RightPad,
+}
+
+impl Round {
+    /// Which of the eight directions this is, if it is far enough from the middle.
+    pub fn direction(self, at: [f32; 2]) -> Option<usize> {
+        let far = if matches!(self, Self::LeftStick | Self::RightStick) { 0.6 } else { 0.4 };
+        let [x, y] = at;
+        (x.hypot(y) >= far)
+            .then(|| (y.atan2(x) / std::f32::consts::FRAC_PI_4).round() as i32)
+            .map(|n| n.rem_euclid(8) as usize)
+    }
+}
+
 /// How the controller is connected, as far as its number tells.
 pub fn path_of(product: u16) -> &'static str {
     match product {
@@ -96,18 +188,30 @@ pub fn path_of(product: u16) -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// One control to ask for. The step is over when it was used, not by the clock.
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     pub id: String,
-    pub say: String,
-    pub secs: f32,
+    pub name: String,
+    /// How to find it, in words.
+    #[serde(rename = "where")]
+    pub place: String,
     /// The bit this control should set, in hex.
     #[serde(default, deserialize_with = "hex_bit")]
     pub bit: Option<u32>,
-    /// How many presses were asked for.
+    /// Press and let go so many times.
     #[serde(default)]
-    pub presses: Option<u32>,
+    pub press: Option<u32>,
+    /// Hold for so many seconds.
+    #[serde(default)]
+    pub hold: Option<f32>,
+    /// Touch nothing for so many seconds.
+    #[serde(default)]
+    pub still: Option<f32>,
+    /// Go round all of these.
+    #[serde(default)]
+    pub round: Vec<Round>,
 }
 
 fn hex_bit<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
@@ -128,8 +232,11 @@ mod tests {
             assert_eq!(ids.len(), steps.len(), "{} has two steps of one name", model.name());
             assert_eq!(steps[0].id, "rest");
             for step in &steps {
-                assert!(step.secs >= 3.0, "{} is too short", step.id);
                 assert!(step.bit.is_none_or(|bit| bit.count_ones() == 1), "{}", step.id);
+                assert!(!step.name.is_empty() && step.place.ends_with('.'), "{}", step.id);
+                let ways = [step.press.is_some(), step.hold.is_some(), step.still.is_some(), !step.round.is_empty()];
+                assert_eq!(ways.iter().filter(|&&way| way).count(), 1, "{} has one way to end", step.id);
+                assert!(step.bit.is_some() || !(ways[0] || ways[1]), "{} needs its bit", step.id);
             }
         }
     }
@@ -145,6 +252,34 @@ mod tests {
         old[..4].copy_from_slice(&[1, 0, 1, 0x3c]);
         old[8..11].copy_from_slice(&[0x80, 0, 0x40]);
         assert_eq!(Model::Y2015.buttons(&old), Some(0x0040_0080));
+    }
+
+    #[test]
+    fn the_stick_and_the_left_pad_of_2015_share_their_place() {
+        let mut report = vec![0; 64];
+        report[..4].copy_from_slice(&[1, 0, 1, 0x3c]);
+        report[16..18].copy_from_slice(&32767_i16.to_le_bytes());
+        let mut axes = Axes::default();
+        Model::Y2015.axes(&report, &mut axes);
+        assert_eq!((axes.left_stick, axes.left_pad), ([1.0, 0.0], [0.0, 0.0]));
+        // Both are in use, and this report is about the pad: the stick stays where it was.
+        report[10] = 0x88;
+        report[16..18].copy_from_slice(&(-32767_i16).to_le_bytes());
+        Model::Y2015.axes(&report, &mut axes);
+        assert_eq!((axes.left_stick, axes.left_pad), ([1.0, 0.0], [-1.0, 0.0]));
+        report[10] = 0x08;
+        Model::Y2015.axes(&report, &mut axes);
+        assert_eq!(axes.left_stick, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn eight_directions() {
+        assert_eq!(Round::LeftStick.direction([1.0, 0.0]), Some(0));
+        assert_eq!(Round::LeftStick.direction([0.0, 1.0]), Some(2));
+        assert_eq!(Round::LeftStick.direction([-1.0, -0.01]), Some(4));
+        assert_eq!(Round::LeftStick.direction([0.7, -0.7]), Some(7));
+        assert_eq!(Round::LeftStick.direction([0.3, 0.3]), None);
+        assert_eq!(Round::LeftPad.direction([0.3, 0.3]), Some(1));
     }
 
     #[test]

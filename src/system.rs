@@ -11,7 +11,14 @@ use serde_json::Value;
 use crate::devices::Event;
 
 fn output(program: &str, arguments: &[&str]) -> Option<String> {
-    let done = Command::new(program).args(arguments).output().ok()?;
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Without this each question would flash a black window.
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let done = command.args(arguments).output().ok()?;
     done.status.success().then(|| String::from_utf8_lossy(&done.stdout).trim().to_owned())
 }
 
@@ -30,24 +37,91 @@ pub fn version() -> String {
     version.unwrap_or_else(|| "unknown".into())
 }
 
-pub fn steam_runs() -> bool {
-    if cfg!(target_os = "linux") {
-        std::fs::read_dir("/proc").is_ok_and(|all| {
-            all.flatten().any(|process| {
-                std::fs::read_to_string(process.path().join("comm")).is_ok_and(|name| name.trim() == "steam")
-            })
-        })
-    } else if cfg!(target_os = "macos") {
-        output("pgrep", &["-x", "steam_osx"]).is_some()
-    } else {
-        output("tasklist", &["/FI", "IMAGENAME eq steam.exe", "/NH"])
-            .is_some_and(|list| list.to_lowercase().contains("steam.exe"))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Steam {
+    #[default]
+    Closed,
+    /// It downloads, updates itself or is about to open: it does not take the controller yet.
+    Starting,
+    Running,
+}
+
+impl Steam {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Starting => "starting",
+            Self::Running => "running",
+        }
     }
+
+    /// Steam's updater has the same process name as Steam itself. The difference is the second program that
+    /// draws Steam's windows, the sign-in one too: the updater does not have it.
+    fn of<'a>(processes: impl Iterator<Item = &'a str>) -> Self {
+        let (mut steam, mut windows) = (false, false);
+        for name in processes.map(str::to_lowercase) {
+            steam |= matches!(name.as_str(), "steam" | "steam.exe" | "steam_osx");
+            windows |= name.starts_with("steamwebhelper") || name.starts_with("steam helper");
+        }
+        match (steam, windows) {
+            (false, _) => Self::Closed,
+            (true, false) => Self::Starting,
+            (true, true) => Self::Running,
+        }
+    }
+}
+
+/// Whether Steam started this program, as one of its games. Only then, and only while the window is in front,
+/// does Steam's gamepad send what is pressed.
+pub fn steam_started_us() -> bool {
+    std::env::var_os("SteamGameId").is_some() || std::env::var_os("SteamClientLaunch").is_some()
+}
+
+pub fn steam() -> Steam {
+    let list = if cfg!(target_os = "linux") {
+        let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        Some(all.filter_map(|process| std::fs::read_to_string(process.path().join("comm")).ok()).collect())
+    } else if cfg!(target_os = "macos") {
+        output("ps", &["-axco", "comm"])
+    } else {
+        output("tasklist", &["/NH", "/FO", "CSV"])
+    };
+    // Windows writes each line as "steam.exe","1234",...
+    let list: String = list.unwrap_or_default();
+    Steam::of(
+        list.lines().map(|line| line.strip_prefix('"').and_then(|line| line.split('"').next()).unwrap_or(line).trim()),
+    )
 }
 
 /// Show the file in the system's file manager. If it does not open, the path is on the screen anyway.
 pub fn show(file: &Path) {
-    let _ = file_manager(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    start(file_manager(file));
+}
+
+/// Open the page in the person's browser, when they click. The program itself connects to nothing.
+pub fn browse(page: &str) {
+    let mut command = Command::new(if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    command.arg(page);
+    start(command);
+}
+
+fn start(mut command: Command) {
+    let _ = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// The program has no console of its own, but `--list` and `check` are asked for in one.
+pub fn use_console() {
+    #[cfg(windows)]
+    // SAFETY: it takes no pointers, and without a console to join it only returns an error.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
 }
 
 #[cfg(windows)]
@@ -77,7 +151,12 @@ fn file_manager(file: &Path) -> Command {
 /// kernel takes its gamepad away while the controller is read directly.
 #[cfg(target_os = "linux")]
 pub fn inputs() -> Vec<Value> {
-    linux::parse(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default())
+    let mut list = linux::parse(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
+    for one in list.iter_mut().filter(|one| linux::is_twin(one)) {
+        // Without this a gamepad that may not be read would look like one that sends nothing.
+        one["readable"] = linux::events(one).iter().all(|node| std::fs::File::open(node).is_ok()).into();
+    }
+    list
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -136,12 +215,20 @@ mod linux {
             .collect()
     }
 
+    pub fn is_twin(one: &Value) -> bool {
+        one["product"] == format!("{STEAM_TWIN:04x}").as_str()
+    }
+
+    /// The files its presses are read from.
+    pub fn events(one: &Value) -> Vec<String> {
+        let handlers = one["handlers"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        handlers.filter(|name| name.starts_with("event")).map(|name| format!("/dev/input/{name}")).collect()
+    }
+
     pub fn listen(to: &Sender<Event>, stop: &Arc<AtomicBool>) {
-        let twin = format!("{STEAM_TWIN:04x}");
-        for one in super::inputs().iter().filter(|one| one["product"] == twin.as_str()) {
-            let handlers = one["handlers"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            for node in handlers.filter(|name| name.starts_with("event")) {
-                if let Ok(file) = File::open(format!("/dev/input/{node}")) {
+        for one in super::inputs().iter().filter(|one| is_twin(one)) {
+            for node in events(one) {
+                if let Ok(file) = File::open(node) {
                     let (to, stop) = (to.clone(), stop.clone());
                     // Nobody waits for this thread: a read ends only when something is pressed.
                     thread::spawn(move || read(file, &to, &stop));
@@ -178,6 +265,8 @@ mod linux {
             let found = super::parse(list);
             assert_eq!(found.len(), 1);
             assert_eq!(found[0]["handlers"][0], "event21");
+            assert!(super::is_twin(&found[0]));
+            assert_eq!(super::events(&found[0]), ["/dev/input/event21"]);
             assert!(!format!("{found:?}").contains("secret"));
         }
     }
@@ -232,5 +321,21 @@ mod windows {
                 thread::sleep(Duration::from_millis(1));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Steam;
+
+    #[test]
+    fn the_updater_is_not_steam_yet() {
+        let of = |names: &[&str]| Steam::of(names.iter().copied());
+        assert_eq!(of(&["bash", "steam-controlle", "steamcmd"]), Steam::Closed);
+        assert_eq!(of(&["steam.sh", "steam", "steam"]), Steam::Starting);
+        assert_eq!(of(&["steam", "steamwebhelper", "steamwebhelper"]), Steam::Running);
+        assert_eq!(of(&["steam_osx", "Steam Helper"]), Steam::Running);
+        assert_eq!(of(&["steam.exe", "steamservice.exe"]), Steam::Starting);
+        assert_eq!(of(&["steam.exe", "steamwebhelper.exe"]), Steam::Running);
     }
 }

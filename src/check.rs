@@ -215,7 +215,7 @@ impl Recording {
                 reports: count,
                 seen: bit.map(|_| !found.is_empty()),
                 presses: found,
-                asked: known.get(id).and_then(|step| step.presses),
+                asked: known.get(id).and_then(|step| step.press),
             });
         }
         controls
@@ -260,7 +260,7 @@ impl Recording {
         if silent.len() <= 5 {
             out += " These did not:";
             for step in self.model.steps().iter().filter(|step| silent.contains(&step.id.as_str())) {
-                let _ = write!(out, "\n  {}", step.say);
+                let _ = write!(out, "\n  {}", step.name);
             }
         }
         out
@@ -269,7 +269,9 @@ impl Recording {
     pub fn say(&self) -> String {
         let mut out = String::new();
         let word = |key: &str| self.head[key].as_str().unwrap_or("unknown").to_owned();
-        let steam = if self.head["steam"] == true { "running" } else { "closed" };
+        // The first version wrote true or false here.
+        let old = if self.head["steam"] == true { "running" } else { "closed" };
+        let steam = self.head["steam"].as_str().unwrap_or(old);
         let _ = writeln!(out, "Controller {}, {}; {}; Steam {steam}", word("model"), word("path"), word("system"));
         if self.head["demo"] == true {
             let _ = writeln!(out, "THIS IS A DEMO: there was no controller");
@@ -338,7 +340,14 @@ impl Recording {
                 );
             }
             None => {
-                let _ = writeln!(out, "\nSteam's gamepad: no presses came from it, so there is nothing to compare.");
+                let refused =
+                    self.head["inputs_before"].as_array().into_iter().flatten().any(|one| one["readable"] == false);
+                let why = if refused {
+                    "the system does not let it be read"
+                } else {
+                    "no presses came from it. It sends them only to a program that Steam started"
+                };
+                let _ = writeln!(out, "\nSteam's gamepad: {why}.");
             }
         }
         out

@@ -19,6 +19,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   NAME: steam-controller-recorder
+  # What the window needs on Linux.
+  LIBRARIES: libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
 
 jobs:
   check:
@@ -27,13 +29,14 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: rustup component add clippy rustfmt
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LIBRARIES
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -43,11 +46,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { file: linux, os: ubuntu-24.04, targets: x86_64-unknown-linux-musl }
+          # The oldest system there is here: what is built on it starts on the newer ones too.
+          - { file: linux, os: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
           - { file: windows.exe, os: windows-2025, targets: x86_64-pc-windows-msvc }
           - { file: macos, os: macos-26, targets: aarch64-apple-darwin x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -60,6 +64,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $LIBRARIES libvulkan1 mesa-vulkan-drivers xvfb imagemagick
       - name: Build
         run: |
           mkdir out
@@ -76,6 +85,36 @@ jobs:
         run: |
           "out/$FILE" --version
           "out/$FILE" --list
+      - name: It opens its window
+        run: |
+          mkdir picture
+          if [ "$RUNNER_OS" = Linux ]; then
+            # There is no screen and no graphics card here.
+            export DISPLAY=:99 ZED_ALLOW_EMULATED_GPU=1
+            Xvfb :99 -screen 0 1440x900x24 &
+            sleep 2
+          fi
+          "out/$FILE" --demo > window.log 2>&1 &
+          app=$!
+          sleep 15
+          case "$RUNNER_OS" in
+            macOS) screencapture -x picture/macos.png ;;
+            Windows) powershell -NoProfile -Command '
+              Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+              $all = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $picture = New-Object System.Drawing.Bitmap $all.Width, $all.Height
+              [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($all.Location, [System.Drawing.Point]::Empty, $all.Size)
+              $picture.Save("$pwd\picture\windows.png")' ;;
+            *) import -window root picture/linux.png ;;
+          esac
+          cat window.log
+          kill -0 $app
+          kill $app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: window-${{ matrix.file }}
+          path: picture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.FILE }}
@@ -111,6 +150,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: steam-controller-recorder-*
           path: out
           merge-multiple: true
       - name: Release
